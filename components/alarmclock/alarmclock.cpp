@@ -1382,7 +1382,7 @@ void AlarmClockComponent::fire_ha_event_(const char *event_type) {
     return;
   }
   ::esphome::api::HomeassistantActionRequest req;
-  req.service = ::esphome::StringRef(event_type);
+  req.service = ::esphome::ProgmemStringRef(event_type);
   req.is_event = true;
   api->send_homeassistant_action(req);
   ESP_LOGD(TAG, "Fired HA event: %s", event_type);
