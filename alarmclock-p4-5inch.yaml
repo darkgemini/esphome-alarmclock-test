@@ -1,0 +1,119 @@
+substitutions:
+  name: "alarmclock-p4"
+  friendly_name: "Alarm Clock P4"
+  device_variant: esp32p4
+  flash_size: 16MB
+  psram_mode: hex
+  psram_speed: 200MHz
+  i2c_sda_pin: GPIO45
+  i2c_scl_pin: GPIO46
+  display_de_pin: GPIO2
+  display_vsync_pin: GPIO41
+  display_hsync_pin: GPIO40
+  display_pclk_pin: GPIO3
+  # Timings match Elecrow's reference for this board; 18MHz over an 820x500
+  # frame is the ~42Hz their BSP targets.
+  display_pclk_frequency: 18MHz
+  display_hsync_front_porch: "8"
+  display_hsync_pulse_width: "8"
+  display_hsync_back_porch: "4"
+  display_vsync_front_porch: "8"
+  display_vsync_pulse_width: "8"
+  display_vsync_back_porch: "4"
+  display_r0_pin: GPIO19
+  display_r1_pin: GPIO18
+  display_r2_pin: GPIO17
+  display_r3_pin: GPIO16
+  display_r4_pin: GPIO15
+  display_g0_pin: GPIO14
+  display_g1_pin: GPIO13
+  display_g2_pin: GPIO12
+  display_g3_pin: GPIO11
+  display_g4_pin: GPIO10
+  display_g5_pin: GPIO9
+  display_b0_pin: GPIO8
+  display_b1_pin: GPIO7
+  display_b2_pin: GPIO6
+  display_b3_pin: GPIO5
+  display_b4_pin: GPIO4
+  i2s_lrclk_pin: GPIO21
+  i2s_bclk_pin: GPIO22
+  i2s_dout_pin: GPIO23
+  controller_address: "0x2F"
+  backlight_mode: stc8_register
+  speaker_amp_mode: stc8_register
+
+packages:
+  alarmclock: !include alarmclock.yaml
+
+# The mipi_rgb fork below is cut against a specific ESPHome release.
+esphome:
+  min_version: 2026.9.1
+
+esp32:
+  # These boards ship pre-rev3 silicon (ROM banner "esp32p4-eco2", chip rev
+  # v1.3). Without this ESPHome targets production rev3 and the second-stage
+  # bootloader dies with an illegal instruction at its entry point.
+  engineering_sample: true
+  cpu_frequency: 360MHz
+  framework:
+    advanced:
+      # Keeps code executing while the flash cache is disabled; Elecrow sets this.
+      execute_from_psram: true
+      enable_idf_experimental_features: true
+    sdkconfig_options:
+      # Workaround for espressif/esp-idf#19020: the P4's 8 KB SPM pool is the
+      # smallest MALLOC_CAP_INTERNAL heap, so main_task's stack lands there and
+      # trips esp_task_stack_is_sane_cache_disabled(). 8192 can never fit.
+      CONFIG_ESP_MAIN_TASK_STACK_SIZE: "8192"
+
+esp32_hosted:
+  type: sdio
+  variant: ESP32C6
+  reset_pin: GPIO20
+  active_high: true
+  clk_pin: GPIO53
+  cmd_pin: GPIO54
+  d0_pin: GPIO52
+  d1_pin: GPIO51
+  d2_pin: GPIO50
+  d3_pin: GPIO49
+  bus_width: 4
+  slot: 1
+  sdio_frequency: 40MHz
+
+# Versioned copy of the stock component that shadows the built-in one and adds
+# the two options set on the display below.
+external_components:
+  - source:
+      type: git
+      url: https://github.com/aclight/esphome-mipi-rgb.git
+      ref: esphome-2026.9.1-r1
+      path: components
+    components: [mipi_rgb]
+    refresh: 0s
+
+touchscreen:
+  - id: !extend touch
+    reset_pin:
+      number: GPIO36
+      ignore_strapping_warning: true
+    interrupt_pin: GPIO42
+
+# Extended here rather than in alarmclock.yaml because the S3 takes a different
+# restart path in ESP-IDF and is unverified; it keeps the stock behaviour.
+display:
+  - id: !extend main_display
+    # Stock hardcodes 10 scanlines (~456us of scanout at 18MHz) and tears.
+    # Must divide the height. Costs 2 x 800 x 40 x 2 = 128KB of internal SRAM.
+    bounce_buffer_lines: 40
+    # Upstream restarts the FIFO and GDMA every VSYNC, but the ISR only has the
+    # 4-line back porch (~182us) to do it, and all 315 late frames measured over
+    # 31min missed that deadline - each one re-sending bytes already on the wire,
+    # which is the shift-and-wrap glitch. IDF still restarts on a real underrun
+    # via its own bb_eof_count check, so recovery is retained.
+    force_restart: false
+
+dashboard_import:
+  package_import_url: github://aclight/esphome-alarmclock/alarmclock-p4-5inch.yaml@main
+  import_full_config: true

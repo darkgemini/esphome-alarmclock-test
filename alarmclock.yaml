@@ -1,0 +1,527 @@
+substitutions:
+  name: "alarmclock"
+  friendly_name: "Alarm Clock"
+  device_variant: esp32s3
+  flash_size: 16MB
+  psram_mode: octal
+  psram_speed: 80MHz
+  i2c_sda_pin: GPIO15
+  i2c_scl_pin: GPIO16
+  display_de_pin: GPIO42
+  display_vsync_pin: GPIO41
+  display_hsync_pin: GPIO40
+  display_pclk_pin: GPIO39
+  # Refresh = pclk / ((800+8+4+43) * (480+8+4+12)) = pclk / 430920.
+  # 14MHz gave only 32.5Hz, which tears; 18MHz gives ~42Hz, matching the rate
+  # that eliminated identical tearing on the P4 board.
+  display_pclk_frequency: 18MHz
+  display_hsync_front_porch: "8"
+  display_hsync_pulse_width: "4"
+  display_hsync_back_porch: "43"
+  display_vsync_front_porch: "8"
+  display_vsync_pulse_width: "4"
+  display_vsync_back_porch: "12"
+  display_r0_pin: GPIO7
+  display_r1_pin: GPIO17
+  display_r2_pin: GPIO18
+  display_r3_pin: GPIO3
+  display_r4_pin: GPIO46
+  display_g0_pin: GPIO9
+  display_g1_pin: GPIO10
+  display_g2_pin: GPIO11
+  display_g3_pin: GPIO12
+  display_g4_pin: GPIO13
+  display_g5_pin: GPIO14
+  display_b0_pin: GPIO21
+  display_b1_pin: GPIO47
+  display_b2_pin: GPIO48
+  display_b3_pin: GPIO45
+  display_b4_pin: GPIO38
+  i2s_lrclk_pin: GPIO6
+  i2s_bclk_pin: GPIO5
+  i2s_dout_pin: GPIO4
+  controller_address: "0x30"
+  backlight_mode: legacy_raw
+  speaker_amp_mode: legacy_command
+  climate_entity: climate.master_bedroom_climate
+  horizontal_vane_entity: select.mitsubishi_heat_pump_horizontal_vane
+  vertical_vane_entity: select.mitsubishi_heat_pump_vertical_vane
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: aclight.alarmclock
+    version: "1.0.0"
+
+esp32:
+  variant: ${device_variant}
+  flash_size: ${flash_size}
+  # Default is 160MHz. 240MHz shortens LVGL flushes, which reduces the window
+  # in which the RGB DMA can underrun. 120MHz PSRAM was tried and reverted: it
+  # forces flash to 120MHz too, which needs a matching bootloader and so cannot
+  # be delivered over OTA.
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+psram:
+  mode: ${psram_mode}
+  speed: ${psram_speed}
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/aclight/esphome-alarmclock.git
+      ref: main
+      path: components
+    components: [alarmclock]
+    refresh: 0s
+  # Pinned tag: bump deliberately. Shorthand on purpose - CI rewrites the git
+  # source above to the checked-out copy and must leave this one alone.
+  - source: github://aclight/esphome-shared-components@adaptive-brightness-v0.1.0
+    components: [adaptive_brightness]
+
+dashboard_import:
+  package_import_url: github://aclight/esphome-alarmclock/alarmclock.yaml@main
+  import_full_config: true
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "AlarmClock Fallback"
+    password: !secret wifi_fallback_password
+
+captive_portal:
+
+api:
+  encryption:
+    key: !secret encryption_key
+  homeassistant_services: true
+  homeassistant_states: true
+
+ota:
+  - platform: esphome
+    # No key: inherits api.encryption.key, so a per-device key covers OTA too.
+    encryption:
+
+logger:
+  level: INFO
+  hardware_uart: UART0
+  logs:
+    i2c.idf: WARN
+    lvgl: WARN
+    touchscreen: WARN
+    gt911.touchscreen: WARN
+    number: WARN
+    text_sensor: ERROR
+    binary_sensor: ERROR
+    sensor: WARN
+
+# --- Volume/brightness now managed by the C++ component ---
+# (globals removed — state lives in AlarmClockComponent)
+
+# --- I2C bus (shared: touch controller + BH1750) ---
+i2c:
+  id: i2c_bus
+  sda: ${i2c_sda_pin}
+  scl: ${i2c_scl_pin}
+  scan: true
+
+# --- Time source from Home Assistant (with SNTP fallback) ---
+# Timezone is auto-detected from the build machine. Override here if needed,
+# e.g. timezone: America/Los_Angeles
+time:
+  - platform: homeassistant
+    id: ha_time
+  - platform: sntp
+    id: sntp_time
+
+# --- Display: mipi_rgb 800x480 ---
+display:
+  - platform: mipi_rgb
+    model: RPI
+    id: main_display
+    auto_clear_enabled: false
+    update_interval: never
+    color_order: RGB
+    pclk_frequency: ${display_pclk_frequency}
+    dimensions:
+      width: 800
+      height: 480
+    de_pin: ${display_de_pin}
+    vsync_pin: ${display_vsync_pin}
+    hsync_pin: ${display_hsync_pin}
+    pclk_pin: ${display_pclk_pin}
+    # Pin mapping verified against Elecrow CrowPanel Advance 4.3" official repo:
+    # https://github.com/Elecrow-RD/CrowPanel-Advance-4.3-HMI-ESP32-S3-AI-Powered-IPS-Touch-Screen-800x480
+    data_pins:
+      red:
+        - ${display_r0_pin}
+        - ${display_r1_pin}
+        - ${display_r2_pin}
+        - ${display_r3_pin}
+        - ${display_r4_pin}
+      green:
+        - ${display_g0_pin}
+        - ${display_g1_pin}
+        - ${display_g2_pin}
+        - ${display_g3_pin}
+        - ${display_g4_pin}
+        - ${display_g5_pin}
+      blue:
+        - ${display_b0_pin}
+        - ${display_b1_pin}
+        - ${display_b2_pin}
+        - ${display_b3_pin}
+        - ${display_b4_pin}
+    hsync_front_porch: ${display_hsync_front_porch}
+    hsync_pulse_width: ${display_hsync_pulse_width}
+    hsync_back_porch: ${display_hsync_back_porch}
+    vsync_front_porch: ${display_vsync_front_porch}
+    vsync_pulse_width: ${display_vsync_pulse_width}
+    vsync_back_porch: ${display_vsync_back_porch}
+
+# --- Touchscreen: GT911 ---
+touchscreen:
+  - platform: gt911
+    id: touch
+    display: main_display
+    # ESPHome defaults to 50 ms polling when no interrupt pin is configured.
+    # Sample near LVGL's 60 Hz refresh cadence for smoother drag tracking.
+    update_interval: 16ms
+
+# --- LVGL UI (minimal — all UI built in C++ component) ---
+# The boot_page exists solely to force ESPHome to compile in the LVGL fonts
+# and widgets used by our C++ UI code.  The C++ ui_init() replaces this page.
+lvgl:
+  displays:
+    - main_display
+  touchscreens:
+    - touch
+  buffer_size: 12%
+  pages:
+    - id: boot_page
+      widgets:
+        - label:
+            text_font: montserrat_48
+            text: ""
+        - label:
+            text_font: montserrat_40
+            text: ""
+        - label:
+            text_font: montserrat_32
+            text: ""
+        - label:
+            text_font: montserrat_28
+            text: ""
+        - label:
+            text_font: montserrat_24
+            text: ""
+        - label:
+            text_font: montserrat_20
+            text: ""
+        - label:
+            text_font: montserrat_18
+            text: ""
+        - label:
+            text_font: montserrat_16
+            text: ""
+        - label:
+            text_font: montserrat_14
+            text: ""
+        - switch:
+            hidden: true
+        - button:
+            hidden: true
+        - slider:
+            hidden: true
+        - roller:
+            hidden: true
+            options: "1"
+        - dropdown:
+            hidden: true
+            options: "1"
+        - textarea:
+            hidden: true
+        - keyboard:
+            hidden: true
+        - obj:
+            hidden: true
+            layout:
+              type: flex
+            widgets:
+              - label:
+                  text: ""
+
+# --- Update clock display every second, check alarms on minute change ---
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          auto time = id(ha_time).now();
+          if (!time.is_valid()) {
+            time = id(sntp_time).now();
+          }
+          if (time.is_valid()) {
+            // ESPTime::day_of_week is 1-based (1=Sun..7=Sat); convert to
+            // 0-based (0=Sun..6=Sat) used by alarm_time.h.
+            uint8_t dow = static_cast<uint8_t>(time.day_of_week - 1);
+            // Only redraw clock/date when values actually change to reduce
+            // LVGL workload and visible tearing on the RGB panel.
+            static int last_hour = -1;
+            static int last_minute = -1;
+            static int last_month = -1;
+            static int last_day = -1;
+            static int last_dow = -1;
+
+            if (time.hour != last_hour || time.minute != last_minute) {
+              alarmclock::ui_update_clock(time.hour, time.minute,
+                                         id(alarm_clock_component).time_format_24h());
+              last_hour = time.hour;
+              last_minute = time.minute;
+            }
+
+            if (time.month != last_month ||
+                time.day_of_month != last_day ||
+                static_cast<int>(dow) != last_dow) {
+              alarmclock::ui_update_date(time.month, time.day_of_month, dow);
+              last_month = time.month;
+              last_day = time.day_of_month;
+              last_dow = dow;
+            }
+            // Check alarms on every tick — the C++ side deduplicates per minute.
+            id(alarm_clock_component).check_alarms_(
+                time.hour, time.minute, dow);
+          }
+
+# --- Alarm clock custom component (I2C backlight controller + alarm logic) ---
+alarmclock:
+  id: alarm_clock_component
+  address: ${controller_address}
+  backlight_mode: ${backlight_mode}
+  speaker_amp_mode: ${speaker_amp_mode}
+  rtttl_id: alarm_rtttl
+  speaker_id: alarm_speaker
+  controls_page:
+    controls: []
+  minisplit_page:
+    climate_entity_id: ${climate_entity}
+    horizontal_vane_entity_id: ${horizontal_vane_entity}
+    vertical_vane_entity_id: ${vertical_vane_entity}
+
+# --- I2S audio output (MAX98357A) ---
+i2s_audio:
+  i2s_lrclk_pin: ${i2s_lrclk_pin}
+  i2s_bclk_pin: ${i2s_bclk_pin}
+
+speaker:
+  - platform: i2s_audio
+    id: alarm_speaker
+    dac_type: external
+    i2s_dout_pin: ${i2s_dout_pin}
+    channel: mono
+    timeout: never
+    sample_rate: 16000
+    use_apll: true
+
+# --- RTTTL tone generator (for alarm sound) ---
+rtttl:
+  speaker: alarm_speaker
+  id: alarm_rtttl
+  gain: 50%
+  on_finished_playback:
+    - lambda: 'id(alarm_clock_component).on_rtttl_finished();'
+
+# --- Light sensor ---
+# BH1750 I²C light sensor. Feeds the adaptive brightness in the alarmclock
+# component (see adaptive_brightness.h): it learns the preferred brightness from
+# Display Brightness slider moves. Sampled every 2 s through on_raw_value; the
+# entity published to Home Assistant is a clean 30 s mean.
+sensor:
+  - platform: bh1750
+    name: "Ambient Light"
+    id: ambient_light
+    address: 0x23
+    update_interval: 2s
+    filters:
+      - throttle_average: 30s
+    on_raw_value:
+      then:
+        - lambda: 'id(alarm_clock_component).on_ambient_lux(x);'
+
+  # On-die temperature. Worth watching because 120MHz PSRAM is temperature
+  # sensitive and degrades before it fails outright.
+  - platform: internal_temperature
+    name: "Board Temperature"
+    id: board_temperature
+    update_interval: 60s
+    on_value:
+      then:
+        # Own tag: the logger filters the "sensor" tag to WARN.
+        - lambda: 'ESP_LOGI("board_temp", "Board temperature: %.1f C", x);'
+
+# ---------------------------------------------------------------------------
+# Home Assistant control entities.
+# These let you control the alarm from HA automations, dashboards, or
+# external buttons (e.g., bedside button to dismiss alarm + trigger scenes).
+# ---------------------------------------------------------------------------
+
+# --- Buttons: Dismiss / Snooze from HA ---
+button:
+  - platform: template
+    name: "Dismiss Alarm"
+    id: btn_dismiss
+    icon: "mdi:alarm-off"
+    on_press:
+      - lambda: 'id(alarm_clock_component).dismiss_alarm();'
+
+  - platform: template
+    name: "Snooze Alarm"
+    id: btn_snooze
+    icon: "mdi:alarm-snooze"
+    on_press:
+      - lambda: 'id(alarm_clock_component).snooze_alarm();'
+
+  - platform: template
+    name: "Reset Learned Brightness"
+    id: btn_reset_learned_brightness
+    icon: "mdi:restore"
+    entity_category: config
+    on_press:
+      - lambda: 'id(alarm_clock_component).reset_learned_brightness();'
+
+# --- Number: Volume / Brightness from HA ---
+# Controls are what the clock's own Settings page also adjusts (volume,
+# brightness, minimum brightness). Configuration entities are set-and-forget
+# tuning of the adaptive brightness curve.
+number:
+  - platform: template
+    name: "Alarm Volume"
+    id: num_volume
+    icon: "mdi:volume-high"
+    min_value: 0
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    lambda: |-
+      return id(alarm_clock_component).volume() * 100.0f;
+    update_interval: 5s
+    set_action:
+      - lambda: 'id(alarm_clock_component).set_volume(x / 100.0f);'
+
+  - platform: template
+    name: "Display Brightness"
+    id: num_brightness
+    icon: "mdi:brightness-6"
+    min_value: 0
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    lambda: |-
+      return id(alarm_clock_component).brightness() * 100.0f;
+    update_interval: 5s
+    set_action:
+      - lambda: 'id(alarm_clock_component).set_brightness(x / 100.0f);'
+
+  - platform: template
+    name: "Minimum Brightness"
+    id: num_min_brightness
+    icon: "mdi:brightness-4"
+    min_value: 0
+    max_value: 100
+    step: 1
+    unit_of_measurement: "%"
+    lambda: |-
+      return id(alarm_clock_component).min_brightness() * 100.0f;
+    update_interval: 5s
+    set_action:
+      - lambda: |-
+          id(alarm_clock_component).set_min_brightness(x / 100.0f);
+
+  - platform: template
+    name: "Maximum Brightness"
+    id: num_max_brightness
+    icon: "mdi:brightness-7"
+    entity_category: config
+    min_value: 0
+    max_value: 100
+    step: 1
+    unit_of_measurement: "%"
+    lambda: |-
+      return id(alarm_clock_component).max_brightness() * 100.0f;
+    update_interval: 5s
+    set_action:
+      - lambda: |-
+          id(alarm_clock_component).set_max_brightness(x / 100.0f);
+
+  # Until the brightness is first adjusted the curve is a seed rising from the
+  # minimum at 0 lx to the maximum at this light level, on a log scale.
+  - platform: template
+    name: "Full Brightness Ambient Light"
+    id: num_ambient_full_lux
+    icon: "mdi:white-balance-sunny"
+    entity_category: config
+    min_value: 0.1
+    max_value: 1000
+    step: 0.1
+    unit_of_measurement: "lx"
+    lambda: |-
+      return id(alarm_clock_component).ambient_full_lux();
+    update_interval: 5s
+    set_action:
+      - lambda: |-
+          id(alarm_clock_component).set_ambient_full_lux(x);
+
+# --- Text Sensor: Alarm state (idle/firing/snoozed) ---
+text_sensor:
+  - platform: template
+    name: "Alarm State"
+    id: alarm_state_sensor
+    icon: "mdi:alarm"
+    update_interval: 1s
+    lambda: |-
+      auto state = id(alarm_clock_component).alarm_state();
+      switch (state) {
+        case alarmclock::AlarmState::kFiring:
+          return std::string("firing");
+        case alarmclock::AlarmState::kSnoozed:
+          return std::string("snoozed");
+        default:
+          return std::string("idle");
+      }
+
+  # When the next alarm will fire, as a timestamp HA renders as a date/time or
+  # a relative time. Empty (unknown) when no alarm is scheduled.
+  - platform: template
+    name: "Next Alarm"
+    id: next_alarm_sensor
+    icon: "mdi:alarm-check"
+    device_class: timestamp
+    update_interval: 5s
+    lambda: |-
+      auto time = id(ha_time).now();
+      if (!time.is_valid()) {
+        time = id(sntp_time).now();
+      }
+      if (!time.is_valid()) {
+        return {};
+      }
+      // ESPTime::day_of_week is 1-based; the component uses 0 = Sunday.
+      const std::string next = id(alarm_clock_component).next_alarm_iso8601(
+          time.timestamp, time.hour, time.minute, time.second,
+          static_cast<uint8_t>(time.day_of_week - 1));
+      // This polls far more often than the value changes; publish only on change.
+      if (next == id(next_alarm_sensor).state) {
+        return {};
+      }
+      return next;
+
+# --- Binary Sensor: Is alarm currently firing? ---
+binary_sensor:
+  - platform: template
+    name: "Alarm Firing"
+    id: alarm_firing_sensor
+    icon: "mdi:alarm-light"
+    lambda: 'return id(alarm_clock_component).is_firing();'
