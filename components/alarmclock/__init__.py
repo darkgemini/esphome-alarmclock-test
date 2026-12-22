@@ -136,7 +136,12 @@ MINISPLIT_PAGE_SCHEMA = cv.Schema(
 
 def _validate_wav_file(value):
     value = cv.string(value)
-    path = CORE.relative_config_path(value)
+    # CORE.relative_config_path() returns a pathlib.Path on this ESPHome
+    # version; normalize to str so wave.open() treats it as a filename to
+    # open rather than an already-open file-like object (it only special-
+    # cases str, so anything else falls through to calling .read() on it
+    # directly and crashes).
+    path = str(CORE.relative_config_path(value))
     if not os.path.isfile(path):
         raise cv.Invalid(f"Could not find alarm sound WAV file '{path}'")
     return path
