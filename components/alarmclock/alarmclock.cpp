@@ -912,7 +912,7 @@ void AlarmClockComponent::tick_ambient_brightness_() {
 }
 
 void AlarmClockComponent::set_sound_index(uint8_t index) {
-  if (index >= kAlarmSoundCount) {
+  if (index >= alarm_sound_count()) {
     index = 0;
   }
   selected_sound_index_ = index;
@@ -922,7 +922,7 @@ void AlarmClockComponent::set_sound_index(uint8_t index) {
 }
 
 void AlarmClockComponent::preview_sound(uint8_t sound_index) {
-  if (sound_index >= kAlarmSoundCount) {
+  if (sound_index >= alarm_sound_count()) {
     sound_index = 0;
   }
   pending_sound_preview_index_ = sound_index;
@@ -941,7 +941,7 @@ void AlarmClockComponent::cancel_sound_preview() {
 
 void AlarmClockComponent::play_sound_preview_(uint8_t sound_index) {
   audio_stop_pending_ = false;
-  const AlarmSound &sound = kAlarmSounds[sound_index];
+  const AlarmSound &sound = alarm_sound_at(sound_index);
   if (sound.kind == SoundKind::kSample) {
     if (speaker_ == nullptr) {
       return;
@@ -954,7 +954,7 @@ void AlarmClockComponent::play_sound_preview_(uint8_t sound_index) {
     sample_sound_index_ = sound_index;
     sample_playback_.start(sound.sample_size, false, ::esphome::millis());
     play_sample_chunk_();
-    ESP_LOGI(TAG, "Previewing alarm sound: %s", sound.name);
+    ESP_LOGI(TAG, "Previewing alarm sound: %s", sound.name.c_str());
     return;
   }
   if (rtttl_ == nullptr) {
@@ -1236,7 +1236,7 @@ void AlarmClockComponent::start_alarm_sound_() {
     alarm_sound_start_ms_ = ::esphome::millis();
   }
   if (get_alarm_sound_kind(selected_sound_index_) == SoundKind::kSample) {
-    const AlarmSound &sound = kAlarmSounds[selected_sound_index_];
+    const AlarmSound &sound = alarm_sound_at(selected_sound_index_);
     sample_sound_index_ = selected_sound_index_;
     sample_playback_.start(sound.sample_size, true, ::esphome::millis());
     play_sample_chunk_();
@@ -1324,7 +1324,7 @@ void AlarmClockComponent::play_sample_chunk_() {
     uint32_t elapsed = ::esphome::millis() - alarm_sound_start_ms_;
     speaker_->set_volume(compute_ramp_volume(volume_, elapsed));
   }
-  const AlarmSound &sound = kAlarmSounds[sample_sound_index_];
+  const AlarmSound &sound = alarm_sound_at(sample_sound_index_);
   size_t chunk_size = sample_playback_.read_next(
       read_embedded_sample_, const_cast<AlarmSound *>(&sound),
       sample_chunk_buffer_, sizeof(sample_chunk_buffer_));
@@ -1528,7 +1528,13 @@ void AlarmClockComponent::load_from_storage_() {
       ambient_.restore(curve);
     }
     state_machine_.set_snooze_duration(settings.snooze_duration_minutes);
+    // deserialize_settings() only bounds-checks against the fixed-width
+    // storage format (kMaxStoredSoundIndex); also clamp against the actual
+    // YAML-configured catalog, which may be smaller (or empty).
     selected_sound_index_ = settings.selected_sound_index;
+    if (selected_sound_index_ >= alarm_sound_count()) {
+      selected_sound_index_ = 0;
+    }
     time_format_24h_ = settings.time_format_24h;
     pre_alarm_minutes_ = settings.pre_alarm_minutes;
     ESP_LOGI(TAG, "Loaded settings from NVS");

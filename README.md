@@ -133,22 +133,36 @@ the values your climate entity actually supports (up to 8 each).
 - **LVGL** — touchscreen UI rendering
 - **Custom C++ component** (`components/alarmclock/`) — alarm logic, backlight control, audio
 
-## Adding WAV Alarm Sounds
+## Alarm Sounds
 
-Place a 16-bit PCM WAV file in the repository, then convert it to the embedded
-16 kHz mono format with the included script. The converter also accepts stereo
-or other sample rates and downmixes/resamples them:
+The alarm sound catalog is defined entirely in YAML via the `sounds:` list
+under `alarmclock:` — there's nothing to edit in the component itself. Each
+entry is either an inline RTTTL ringtone or a WAV sample:
 
-```bash
-python scripts/wav_to_pcm.py path/to/source.wav components/alarmclock/my_sound_pcm.h --symbol kMySoundPcm
+```yaml
+alarmclock:
+  ...
+  sounds:
+    - type: rtttl
+      name: Classic Beep
+      rtttl: "Alarm:d=8,o=6,b=400:c,p,c,p,c,4p,c,p,c,p,c"
+    - type: sample
+      name: Red-tailed Hawk
+      file: sounds/red-tailed-hawk.wav
 ```
 
-Include the generated header from `components/alarmclock/alarmclock.h`, add a
-`SoundKind::kSample` entry to `kAlarmSounds[]` using the generated symbol and
-`sizeof`, and increase both `kAlarmSoundCount` and
-`kMaxStoredSoundIndex` in `storage.h` together. The generated PCM header is
-embedded in flash, so keep clips short.
-Add the generated PCM header file to Git as well.
+`file:` paths resolve relative to the YAML file that references them. The
+WAV is read and resampled to 16-bit mono 16 kHz (matching the `i2s_audio`
+speaker config) at compile time — any source sample rate or channel count is
+accepted, same conversion `scripts/wav_to_pcm.py` used to do by hand — and
+embedded directly into the firmware image as a byte array, so keep clips
+short. The list is capped at `kMaxStoredSoundIndex` entries (`storage.h`,
+currently 16), which bounds how large the persisted `selected_sound_index`
+needs to be regardless of how many sounds are actually configured.
+
+`scripts/wav_to_pcm.py` still exists for one-off header generation outside
+ESPHome's build (e.g. to preview the resampled PCM data), but is no longer
+part of the normal workflow.
 
 ## Assembly Notes
 

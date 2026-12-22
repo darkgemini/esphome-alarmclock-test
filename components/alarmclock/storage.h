@@ -19,9 +19,12 @@ namespace alarmclock {
 // Base format version. Append-only settings fields remain compatible by size.
 static constexpr uint8_t kStorageVersion = 2;
 
-// Maximum valid alarm sound index for storage validation.
-// Must be kept in sync with kAlarmSoundCount in alarmclock.h.
-static constexpr uint8_t kMaxStoredSoundIndex = 10;
+// Maximum valid alarm sound index for storage validation. Also used by
+// alarmclock.h as kMaxAlarmSounds, the hard cap on the number of YAML-defined
+// alarm sounds (the `sounds:` config list), since the serialized
+// selected_sound_index must stay within a fixed-width bound regardless of how
+// many sounds are actually configured.
+static constexpr uint8_t kMaxStoredSoundIndex = 16;
 
 // Serialized sizes (including the version byte).
 static constexpr size_t kLegacySerializedAlarmSize = 1 + 1 + 1 + 1 + 1 + kAlarmLabelMaxLen;  // 21

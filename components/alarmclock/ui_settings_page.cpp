@@ -421,16 +421,17 @@ void ui_build_settings_page(lv_obj_t *page) {
   lv_label_set_text(sound_title, "Alarm Sound");
   lv_obj_set_width(sound_title, theme::kScreenWidth - 60);
 
-  // Build dropdown options string from kAlarmSounds.
+  // Build dropdown options string from the YAML-configured sound catalog.
   static char sound_options[256];
   size_t offset = 0;
-  for (uint8_t i = 0; i < kAlarmSoundCount; ++i) {
+  for (uint8_t i = 0; i < alarm_sound_count(); ++i) {
     if (i > 0 && offset < sizeof(sound_options) - 1) {
       sound_options[offset++] = '\n';
     }
-    size_t name_len = strlen(kAlarmSounds[i].name);
+    const std::string &name = alarm_sound_at(i).name;
+    size_t name_len = name.size();
     if (offset + name_len < sizeof(sound_options) - 1) {
-      memcpy(&sound_options[offset], kAlarmSounds[i].name, name_len);
+      memcpy(&sound_options[offset], name.data(), name_len);
       offset += name_len;
     }
   }
@@ -569,7 +570,7 @@ void ui_update_min_brightness(float brightness_fraction) {
 
 void ui_update_sound_selection(uint8_t sound_index) {
   if (sound_dropdown_) {
-    if (sound_index >= kAlarmSoundCount) {
+    if (sound_index >= alarm_sound_count()) {
       sound_index = 0;
     }
     lv_dropdown_set_selected(sound_dropdown_, sound_index);

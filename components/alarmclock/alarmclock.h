@@ -54,7 +54,10 @@ static constexpr const char *kDefaultAlarmMelody =
     "Alarm:d=8,o=6,b=400:c,p,c,p,c,4p,c,p,c,p,c";
 
 // ---------------------------------------------------------------------------
-// Alarm sound definitions — a menu of built-in RTTTL melodies and samples.
+// Alarm sound catalog — a menu of RTTTL melodies and PCM samples, populated
+// at runtime from YAML (see components/alarmclock/__init__.py's `sounds:`
+// config) rather than hardcoded here. Empty until the component's generated
+// code calls add_rtttl_sound()/add_sample_sound() during setup.
 // ---------------------------------------------------------------------------
 
 enum class SoundKind : uint8_t {
@@ -63,54 +66,105 @@ enum class SoundKind : uint8_t {
 };
 
 struct AlarmSound {
-  const char *name;
-  SoundKind kind;
-  const char *rtttl;
-  const uint8_t *sample_data;
-  size_t sample_size;
+  std::string name;
+  SoundKind kind = SoundKind::kRtttl;
+  std::string rtttl;
+  const uint8_t *sample_data = nullptr;  // owned by generated static storage
+  size_t sample_size = 0;
 };
 
-static constexpr uint8_t kAlarmSoundCount = 10;
+// Hard cap on the number of YAML-defined alarm sounds. Shared with
+// kMaxStoredSoundIndex in storage.h, which bounds the serialized
+// selected_sound_index regardless of how many sounds are actually configured.
+static constexpr uint8_t kMaxAlarmSounds = kMaxStoredSoundIndex;
 
-#ifndef UNIT_TEST
-#if __has_include("rthawk_pcm.h")
-#include "rthawk_pcm.h"
-#else
-static constexpr uint8_t kRedTailedHawkPcm[] = {};
-#endif
-#else
-static constexpr uint8_t kRedTailedHawkPcm[] = {};
-#endif
+namespace detail {
+// Meyer's-singleton storage so the catalog is a single shared instance across
+// every translation unit that includes this header, without needing a
+// separate .cpp-side definition.
+inline std::array<AlarmSound, kMaxAlarmSounds> &alarm_sound_storage() {
+  static std::array<AlarmSound, kMaxAlarmSounds> sounds{};
+  return sounds;
+}
+inline uint8_t &alarm_sound_count_storage() {
+  static uint8_t count = 0;
+  return count;
+}
+}  // namespace detail
 
-static const AlarmSound kAlarmSounds[kAlarmSoundCount] = {
-    {"Classic Beep", SoundKind::kRtttl, "Alarm:d=8,o=6,b=400:c,p,c,p,c,4p,c,p,c,p,c", nullptr, 0},
-    {"Morning Rise", SoundKind::kRtttl, "Morning:d=4,o=5,b=160:c,e,g,8a,8g,e,c,2p,c,e,g,a", nullptr, 0},
-    {"Gentle Chime", SoundKind::kRtttl, "Chime:d=8,o=6,b=200:e,g,a,g,e,4p,e,g,a,g,e", nullptr, 0},
-    {"Digital Buzz", SoundKind::kRtttl, "Buzz:d=16,o=7,b=600:c,p,c,p,c,p,c,8p,c,p,c,p,c", nullptr, 0},
-    {"Melody Wake", SoundKind::kRtttl, "Wake:d=8,o=5,b=180:g,a,b,d6,4b,a,g,4a,2g", nullptr, 0},
-    {"Soft Bells", SoundKind::kRtttl, "Bells:d=8,o=6,b=140:e,4p,g,4p,b,2p,g,4p,e,2p", nullptr, 0},
-    {"Sunrise", SoundKind::kRtttl, "Sunrise:d=8,o=5,b=150:c,e,g,c6,b,g,e,4g,2c6", nullptr, 0},
-    {"Bright Steps", SoundKind::kRtttl, "Steps:d=8,o=5,b=190:c,d,e,g,a,c6,4a,4g,2c6", nullptr, 0},
-    {"Urgent Pulse", SoundKind::kRtttl, "Pulse:d=16,o=6,b=480:c,c,p,c,c,p,g,g,p,g,g,4p", nullptr, 0},
-    {"Red-tailed Hawk", SoundKind::kSample, nullptr, kRedTailedHawkPcm, sizeof(kRedTailedHawkPcm)},
-};
+// Registers an RTTTL melody in the alarm sound catalog. No-op once
+// kMaxAlarmSounds entries are already registered.
+inline bool add_rtttl_sound(const std::string &name, const std::string &rtttl) {
+  uint8_t &count = detail::alarm_sound_count_storage();
+  if (count >= kMaxAlarmSounds) {
+    return false;
+  }
+  AlarmSound &slot = detail::alarm_sound_storage()[count];
+  slot.name = name;
+  slot.kind = SoundKind::kRtttl;
+  slot.rtttl = rtttl;
+  slot.sample_data = nullptr;
+  slot.sample_size = 0;
+  ++count;
+  return true;
+}
 
-static_assert(kMaxStoredSoundIndex == kAlarmSoundCount,
-              "Stored sound-index limit must match the alarm sound catalog");
+// Registers a PCM sample in the alarm sound catalog. |data| must outlive the
+// component (generated code emits it as static storage with program
+// lifetime). No-op once kMaxAlarmSounds entries are already registered.
+inline bool add_sample_sound(const std::string &name, const uint8_t *data,
+                             size_t size) {
+  uint8_t &count = detail::alarm_sound_count_storage();
+  if (count >= kMaxAlarmSounds) {
+    return false;
+  }
+  AlarmSound &slot = detail::alarm_sound_storage()[count];
+  slot.name = name;
+  slot.kind = SoundKind::kSample;
+  slot.rtttl.clear();
+  slot.sample_data = data;
+  slot.sample_size = size;
+  ++count;
+  return true;
+}
+
+// Number of sounds currently registered in the catalog.
+inline uint8_t alarm_sound_count() { return detail::alarm_sound_count_storage(); }
+
+#ifdef UNIT_TEST
+// Test-only: clears the catalog so each sound-catalog test starts from a
+// known empty state instead of depending on another test's leftover state
+// (the catalog is a process-wide singleton — see detail:: above — since it's
+// populated once from YAML at runtime rather than being a compile-time
+// constant).
+inline void reset_alarm_sound_catalog_for_test() {
+  detail::alarm_sound_count_storage() = 0;
+  detail::alarm_sound_storage() = {};
+}
+#endif  // UNIT_TEST
+
+// Get the sound at |index|, clamped to the first entry if out of range or if
+// the catalog is empty (in which case a default-constructed, silent entry is
+// returned).
+inline const AlarmSound &alarm_sound_at(uint8_t index) {
+  const uint8_t count = detail::alarm_sound_count_storage();
+  if (count == 0) {
+    static const AlarmSound kEmptySound{};
+    return kEmptySound;
+  }
+  if (index >= count) {
+    index = 0;
+  }
+  return detail::alarm_sound_storage()[index];
+}
 
 // Get the RTTTL string for a sound index (clamped to valid range).
 inline const char *get_alarm_sound_rtttl(uint8_t index) {
-  if (index >= kAlarmSoundCount) {
-    index = 0;
-  }
-  return kAlarmSounds[index].rtttl;
+  return alarm_sound_at(index).rtttl.c_str();
 }
 
 inline SoundKind get_alarm_sound_kind(uint8_t index) {
-  if (index >= kAlarmSoundCount) {
-    index = 0;
-  }
-  return kAlarmSounds[index].kind;
+  return alarm_sound_at(index).kind;
 }
 
 using SampleChunkReader = size_t (*)(void *context, uint32_t offset,
@@ -197,10 +251,7 @@ class SamplePlaybackState {
 
 // Get the name for a sound index (clamped to valid range).
 inline const char *get_alarm_sound_name(uint8_t index) {
-  if (index >= kAlarmSoundCount) {
-    index = 0;
-  }
-  return kAlarmSounds[index].name;
+  return alarm_sound_at(index).name.c_str();
 }
 
 // ---------------------------------------------------------------------------
@@ -874,6 +925,19 @@ class AlarmClockComponent : public ::esphome::Component,
   }
   void add_hvac_mode(const std::string &mode);
   void add_fan_mode(const std::string &mode);
+  // Thin wrappers so generated code (components/alarmclock/__init__.py) can
+  // call these as var->add_rtttl_sound(...)/var->add_sample_sound(...),
+  // matching the add_control()/add_hvac_mode() codegen convention. The
+  // catalog itself is process-global (see alarm_sound_at() and friends
+  // above), since the UI/playback code that reads it lives outside this
+  // class (e.g. ui_settings_page.cpp).
+  void add_rtttl_sound(const std::string &name, const std::string &rtttl) {
+    ::alarmclock::add_rtttl_sound(name, rtttl);
+  }
+  void add_sample_sound(const std::string &name, const uint8_t *data,
+                        size_t size) {
+    ::alarmclock::add_sample_sound(name, data, size);
+  }
   void on_rtttl_finished();
 
   // --- Screen sleep/wake ---

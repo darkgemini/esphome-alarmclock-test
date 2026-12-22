@@ -310,6 +310,38 @@ alarmclock:
     climate_entity_id: ${climate_entity}
     horizontal_vane_entity_id: ${horizontal_vane_entity}
     vertical_vane_entity_id: ${vertical_vane_entity}
+  # Alarm sound catalog — shown in order on the Settings page dropdown. Add a
+  # `type: sample` entry here too (name + file: path to a WAV, resolved
+  # relative to the YAML file) for a PCM sample sound; resampled to 16-bit
+  # mono 16kHz at compile time to match the i2s_audio speaker config.
+  sounds:
+    - type: rtttl
+      name: Classic Beep
+      rtttl: "Alarm:d=8,o=6,b=400:c,p,c,p,c,4p,c,p,c,p,c"
+    - type: rtttl
+      name: Morning Rise
+      rtttl: "Morning:d=4,o=5,b=160:c,e,g,8a,8g,e,c,2p,c,e,g,a"
+    - type: rtttl
+      name: Gentle Chime
+      rtttl: "Chime:d=8,o=6,b=200:e,g,a,g,e,4p,e,g,a,g,e"
+    - type: rtttl
+      name: Digital Buzz
+      rtttl: "Buzz:d=16,o=7,b=600:c,p,c,p,c,p,c,8p,c,p,c,p,c"
+    - type: rtttl
+      name: Melody Wake
+      rtttl: "Wake:d=8,o=5,b=180:g,a,b,d6,4b,a,g,4a,2g"
+    - type: rtttl
+      name: Soft Bells
+      rtttl: "Bells:d=8,o=6,b=140:e,4p,g,4p,b,2p,g,4p,e,2p"
+    - type: rtttl
+      name: Sunrise
+      rtttl: "Sunrise:d=8,o=5,b=150:c,e,g,c6,b,g,e,4g,2c6"
+    - type: rtttl
+      name: Bright Steps
+      rtttl: "Steps:d=8,o=5,b=190:c,d,e,g,a,c6,4a,4g,2c6"
+    - type: rtttl
+      name: Urgent Pulse
+      rtttl: "Pulse:d=16,o=6,b=480:c,c,p,c,c,p,g,g,p,g,g,4p"
 
 # --- I2S audio output (MAX98357A) ---
 i2s_audio:

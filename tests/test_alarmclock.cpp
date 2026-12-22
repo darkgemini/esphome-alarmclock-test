@@ -1686,50 +1686,73 @@ TEST(serialize_settings_version_byte) {
 // Alarm sound selection tests (Task 4)
 // ===========================================================================
 
-TEST(alarm_sound_count) {
-    ASSERT_EQ(kAlarmSoundCount, (uint8_t)10);
-    ASSERT_EQ(kMaxStoredSoundIndex, kAlarmSoundCount);
+// The catalog is a process-wide singleton (see alarm_sound_at() and friends
+// in alarmclock.h) now that it's populated from YAML at runtime instead of
+// being a hardcoded static array, so each test resets it first rather than
+// relying on execution order or another test's leftover state.
+TEST(alarm_sound_catalog_starts_empty) {
+    reset_alarm_sound_catalog_for_test();
+    ASSERT_EQ(alarm_sound_count(), (uint8_t)0);
+    // Accessors on an empty catalog must clamp to a safe, non-null default
+    // rather than crash.
+    ASSERT_TRUE(get_alarm_sound_rtttl(0) != nullptr);
+    ASSERT_EQ(strlen(get_alarm_sound_rtttl(0)), (size_t)0);
+    ASSERT_TRUE(get_alarm_sound_name(0) != nullptr);
+    ASSERT_EQ(get_alarm_sound_kind(0), SoundKind::kRtttl);
     PASS();
 }
 
-TEST(get_alarm_sound_rtttl_valid) {
-    // RTTTL entries should return a non-null, non-empty string.
-    for (uint8_t i = 0; i < kAlarmSoundCount - 1; ++i) {
-        const char *rtttl = get_alarm_sound_rtttl(i);
-        ASSERT_TRUE(rtttl != nullptr);
-        ASSERT_TRUE(strlen(rtttl) > 0);
-    }
+TEST(add_rtttl_sound_registers_entry) {
+    reset_alarm_sound_catalog_for_test();
+    ASSERT_TRUE(add_rtttl_sound("Classic Beep", "Alarm:d=8,o=6,b=400:c,p,c"));
+    ASSERT_EQ(alarm_sound_count(), (uint8_t)1);
+    ASSERT_EQ(get_alarm_sound_kind(0), SoundKind::kRtttl);
+    ASSERT_TRUE(strcmp(get_alarm_sound_name(0), "Classic Beep") == 0);
+    ASSERT_TRUE(strcmp(get_alarm_sound_rtttl(0),
+                       "Alarm:d=8,o=6,b=400:c,p,c") == 0);
+    PASS();
+}
+
+TEST(add_sample_sound_registers_entry) {
+    reset_alarm_sound_catalog_for_test();
+    static const uint8_t kFakePcm[] = {0x01, 0x02, 0x03, 0x04};
+    ASSERT_TRUE(
+        add_sample_sound("Red-tailed Hawk", kFakePcm, sizeof(kFakePcm)));
+    ASSERT_EQ(alarm_sound_count(), (uint8_t)1);
+    ASSERT_EQ(get_alarm_sound_kind(0), SoundKind::kSample);
+    ASSERT_TRUE(alarm_sound_at(0).sample_data == kFakePcm);
+    ASSERT_EQ(alarm_sound_at(0).sample_size, sizeof(kFakePcm));
     PASS();
 }
 
 TEST(get_alarm_sound_rtttl_out_of_range) {
+    reset_alarm_sound_catalog_for_test();
+    add_rtttl_sound("First", "FirstMelody");
+    add_rtttl_sound("Second", "SecondMelody");
     // Out of range should clamp to index 0.
-    const char *r = get_alarm_sound_rtttl(kAlarmSoundCount);
-    ASSERT_TRUE(r == kAlarmSounds[0].rtttl);
-    const char *r2 = get_alarm_sound_rtttl(255);
-    ASSERT_TRUE(r2 == kAlarmSounds[0].rtttl);
-    PASS();
-}
-
-TEST(get_alarm_sound_name_valid) {
-    for (uint8_t i = 0; i < kAlarmSoundCount; ++i) {
-        const char *name = get_alarm_sound_name(i);
-        ASSERT_TRUE(name != nullptr);
-        ASSERT_TRUE(strlen(name) > 0);
-    }
+    ASSERT_TRUE(strcmp(get_alarm_sound_rtttl(2), "FirstMelody") == 0);
+    ASSERT_TRUE(strcmp(get_alarm_sound_rtttl(255), "FirstMelody") == 0);
     PASS();
 }
 
 TEST(get_alarm_sound_name_out_of_range) {
-    const char *n = get_alarm_sound_name(kAlarmSoundCount);
-    ASSERT_TRUE(n == kAlarmSounds[0].name);
+    reset_alarm_sound_catalog_for_test();
+    add_rtttl_sound("First", "FirstMelody");
+    add_rtttl_sound("Second", "SecondMelody");
+    ASSERT_TRUE(strcmp(get_alarm_sound_name(5), "First") == 0);
     PASS();
 }
 
-TEST(alarm_sound_sample_catalog_entry) {
-    ASSERT_EQ(get_alarm_sound_kind(kAlarmSoundCount - 1), SoundKind::kSample);
-    ASSERT_TRUE(kAlarmSounds[kAlarmSoundCount - 1].rtttl == nullptr);
-    ASSERT_TRUE(kAlarmSounds[kAlarmSoundCount - 1].sample_data != nullptr);
+TEST(alarm_sound_catalog_caps_at_max) {
+    reset_alarm_sound_catalog_for_test();
+    for (uint8_t i = 0; i < kMaxAlarmSounds; ++i) {
+        ASSERT_TRUE(add_rtttl_sound("Name", "Melody"));
+    }
+    ASSERT_EQ(alarm_sound_count(), kMaxAlarmSounds);
+    // One more past the cap must be rejected, not overflow the array.
+    ASSERT_FALSE(add_rtttl_sound("Overflow", "Melody"));
+    ASSERT_EQ(alarm_sound_count(), kMaxAlarmSounds);
+    reset_alarm_sound_catalog_for_test();
     PASS();
 }
 
@@ -2462,12 +2485,12 @@ int main() {
     RUN(serialize_settings_version_byte);
 
     // Alarm sound selection (Task 4)
-    RUN(alarm_sound_count);
-    RUN(get_alarm_sound_rtttl_valid);
+    RUN(alarm_sound_catalog_starts_empty);
+    RUN(add_rtttl_sound_registers_entry);
+    RUN(add_sample_sound_registers_entry);
     RUN(get_alarm_sound_rtttl_out_of_range);
-    RUN(get_alarm_sound_name_valid);
     RUN(get_alarm_sound_name_out_of_range);
-    RUN(alarm_sound_sample_catalog_entry);
+    RUN(alarm_sound_catalog_caps_at_max);
     RUN(sample_playback_one_shot);
     RUN(sample_playback_loop_pause);
 

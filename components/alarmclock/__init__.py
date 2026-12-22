@@ -1,11 +1,16 @@
 """ESPHome custom component for the alarm clock."""
 
+import os
+import struct
+import wave
+
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import automation
 from esphome.components import i2c
 from esphome.components.lvgl import defines as lvgl_defines
 from esphome.const import CONF_ENTITY_ID, CONF_ID, CONF_NAME, CONF_ON_PRESS, CONF_TYPE
+from esphome.core import CORE
 
 DEPENDENCIES = ["i2c", "api", "lvgl"]
 AUTO_LOAD = ["sensor", "switch", "button", "number", "adaptive_brightness"]
@@ -26,6 +31,14 @@ CONF_MIN_TEMPERATURE = "min_temperature"
 CONF_MAX_TEMPERATURE = "max_temperature"
 CONF_TEMPERATURE_STEP = "temperature_step"
 CONF_TEMPERATURE_UNIT = "temperature_unit"
+CONF_SOUNDS = "sounds"
+CONF_RTTTL = "rtttl"
+CONF_FILE = "file"
+
+# Must not exceed kMaxStoredSoundIndex in components/alarmclock/storage.h,
+# which bounds the serialized selected_sound_index regardless of how many
+# sounds are actually configured.
+MAX_ALARM_SOUNDS = 16
 
 CONTROL_TYPES = {
     "toggle": 0,
@@ -121,6 +134,83 @@ MINISPLIT_PAGE_SCHEMA = cv.Schema(
 )
 
 
+def _validate_wav_file(value):
+    value = cv.string(value)
+    path = CORE.relative_config_path(value)
+    if not os.path.isfile(path):
+        raise cv.Invalid(f"Could not find alarm sound WAV file '{path}'")
+    return path
+
+
+SOUND_COMMON_SCHEMA = cv.Schema(
+    {
+        cv.Required(CONF_NAME): cv.string_strict,
+    }
+)
+
+SOUND_SCHEMA = cv.typed_schema(
+    {
+        "rtttl": SOUND_COMMON_SCHEMA.extend(
+            {cv.Required(CONF_RTTTL): cv.string_strict}
+        ),
+        "sample": SOUND_COMMON_SCHEMA.extend(
+            {cv.Required(CONF_FILE): _validate_wav_file}
+        ),
+    },
+    key=CONF_TYPE,
+)
+
+SOUNDS_SCHEMA = cv.All(
+    cv.ensure_list(SOUND_SCHEMA), cv.Length(min=1, max=MAX_ALARM_SOUNDS)
+)
+
+
+def _wav_to_pcm_bytes(path):
+    # Resamples to 16-bit mono PCM @ 16kHz, matching the i2s_audio speaker
+    # config. Mirrors scripts/wav_to_pcm.py's convert() logic; duplicated here
+    # (rather than imported) because ESPHome's external_components git source
+    # only checks out this component's own directory (the `path: components`
+    # tree), not the repo's top-level scripts/ directory.
+    with wave.open(path, "rb") as source:
+        if source.getcomptype() != "NONE" or source.getsampwidth() != 2:
+            raise cv.Invalid(
+                f"'{path}' must be uncompressed 16-bit PCM WAV (got sample "
+                f"width {source.getsampwidth()} bytes, comptype "
+                f"{source.getcomptype()})"
+            )
+        source_rate = source.getframerate()
+        channel_count = source.getnchannels()
+        frame_count = source.getnframes()
+        samples = struct.unpack(
+            f"<{frame_count * channel_count}h", source.readframes(frame_count)
+        )
+
+    mono = [
+        sum(samples[frame * channel_count : (frame + 1) * channel_count])
+        // channel_count
+        for frame in range(frame_count)
+    ]
+    output_count = round(frame_count * 16000 / source_rate)
+    pcm_values = []
+    for output_index in range(output_count):
+        source_position = output_index * source_rate / 16000
+        lower = min(int(source_position), frame_count - 1)
+        upper = min(lower + 1, frame_count - 1)
+        fraction = source_position - lower
+        value = round(mono[lower] + (mono[upper] - mono[lower]) * fraction)
+        pcm_values.append(max(-32768, min(32767, value)))
+    return struct.pack(f"<{len(pcm_values)}h", *pcm_values)
+
+
+def _emit_pcm_array(symbol, data):
+    lines = [f"static const uint8_t {symbol}[] = {{"]
+    for offset in range(0, len(data), 16):
+        chunk = data[offset : offset + 16]
+        lines.append("    " + ", ".join(f"0x{b:02x}" for b in chunk) + ",")
+    lines.append("};")
+    cg.add_global(cg.RawStatement("\n".join(lines)))
+
+
 def _validate_minisplit(config):
     if CONF_MINISPLIT_PAGE not in config:
         return config
@@ -145,6 +235,7 @@ CONFIG_SCHEMA = (
                 ): cv.enum(SPEAKER_AMP_MODES, lower=True),
                 cv.Optional(CONF_CONTROLS_PAGE): CONTROLS_PAGE_SCHEMA,
                 cv.Optional(CONF_MINISPLIT_PAGE): MINISPLIT_PAGE_SCHEMA,
+                cv.Optional(CONF_SOUNDS, default=[]): SOUNDS_SCHEMA,
             }
         )
         .extend(cv.COMPONENT_SCHEMA)
@@ -179,6 +270,19 @@ async def to_code(config):
 
     cg.add(var.set_backlight_mode(config[CONF_BACKLIGHT_MODE]))
     cg.add(var.set_speaker_amp_mode(config[CONF_SPEAKER_AMP_MODE]))
+
+    for index, sound in enumerate(config[CONF_SOUNDS]):
+        if sound[CONF_TYPE] == "rtttl":
+            cg.add(var.add_rtttl_sound(sound[CONF_NAME], sound[CONF_RTTTL]))
+        else:
+            pcm = _wav_to_pcm_bytes(sound[CONF_FILE])
+            symbol = f"{config[CONF_ID]}_sound_{index}_pcm"
+            _emit_pcm_array(symbol, pcm)
+            cg.add(
+                var.add_sample_sound(
+                    sound[CONF_NAME], cg.RawExpression(symbol), len(pcm)
+                )
+            )
 
     if controls_page := config.get(CONF_CONTROLS_PAGE):
         cg.add(var.enable_controls_page())
